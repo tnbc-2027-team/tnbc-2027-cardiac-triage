@@ -10,6 +10,10 @@ Add a short note here on how to run your tool when you add one.
 To run it, open `triage-console/index.html` in any browser. No install needed.
 See `triage-console/README.md` for the detectors, sample data, and the Python and MATLAB versions.
 
+## Leo: Cardiac Triage Console v2
+
+`triage-console-v2-leo/` is version 2, named Leo. It looks and works like V1, but its main tab imports data files (sensor recordings, ECG or PPG CSVs, or vitals tables) and scores them in the priority queue. Manual entry is on its own tab. Open `triage-console-v2-leo/index.html` in a browser. See `triage-console-v2-leo/README.md` for the accepted files and how a file becomes a priority.
+
 ## Test data
 
 - `test-data/spo2-synthetic/`: **made-up** SpO₂ and heart rate scenarios (healthy, hypoxemia, critical, deteriorating, bradycardia, finger dropout, motion spikes) for testing triage logic. Not real sensor data. See its README.
