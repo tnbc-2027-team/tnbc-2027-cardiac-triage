@@ -26,6 +26,8 @@ fp-lib-table text eol=lf
 # True binaries: no line-ending changes, no text diff, no text merge
 *.step binary
 *.stp binary
+*.STEP binary
+*.STP binary
 *.wrl binary
 *.pdf binary
 *.png binary
@@ -43,3 +45,4 @@ fp-lib-table text eol=lf
 *.stl binary
 *.obj binary
 *.3mf binary
+*.bat text eol=crlf
