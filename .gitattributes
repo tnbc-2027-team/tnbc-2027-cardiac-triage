@@ -43,3 +43,4 @@ fp-lib-table text eol=lf
 *.stl binary
 *.obj binary
 *.3mf binary
+*.bat text eol=crlf
