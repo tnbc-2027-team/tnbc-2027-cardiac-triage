@@ -1,10 +1,11 @@
 """
 Live plot and recorder for ecg-spo2-v1: last 5 seconds of ECG and PPG.
 
-Works with both sketch output modes:
-  - live view  (CSV_OUTPUT = false): ecg:...,ppg:...,spo2:...,hr:...  -> SpO2 and HR in the title
-  - recording  (CSV_OUTPUT = true):  ms,ECG,RED,IR                    -> Record button saves a CSV
-    for the triage console's "Upload your own CSV" (ECG and PPG tabs)
+Works with every version of the sketch:
+  - firmware v1.1+: ms,ECG,RED,IR,O2SAT,BPM,STATUS -> SpO2, HR and sensor status in the title,
+    and Record works any time (saves a CSV that Leo can import)
+  - v1.0 live view  (CSV_OUTPUT = false): ecg:...,ppg:...,spo2:...,hr:...
+  - v1.0 recording  (CSV_OUTPUT = true):  ms,ECG,RED,IR
 
 The Arduino Serial Plotter only shows the last 50 points (0.2 s at 250 lines/s),
 which is too short to see a heartbeat.
@@ -15,7 +16,8 @@ Close the Arduino Serial Monitor / Plotter first: only one program can use the p
   python live_plot.py          (finds the ESP32's port by itself)
   python live_plot.py COM4     (or name the port)
 
-Recordings go in a "recordings" folder next to this script.
+Recordings go in a "recordings" folder next to this script
+(the packaged desktop app saves to "Documents/ECG-SpO2 Recordings" instead).
 """
 import collections
 import os
@@ -35,12 +37,17 @@ BAUD = 115200
 RATE_HZ = 250      # lines per second from the sketch
 WINDOW_S = 5       # seconds shown
 N = RATE_HZ * WINDOW_S
-RECORD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings")
+if getattr(sys, "frozen", False):  # packaged desktop app (PyInstaller)
+    RECORD_DIR = os.path.join(os.path.expanduser("~"), "Documents", "ECG-SpO2 Recordings")
+else:
+    RECORD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings")
 CSV_HEADER = "ms,ECG,RED,IR"
+V11_HEADER = "ms,ECG,RED,IR,O2SAT,BPM,STATUS"
+STATUS_TEXT = {1: "ECG electrode off", 2: "no finger on SpO2 sensor", 4: "SpO2 clip not connected"}
 
 ecg = collections.deque([0] * N, maxlen=N)
 ppg = collections.deque([0] * N, maxlen=N)   # live mode: sketch's PPG; CSV mode: raw IR
-latest = {"spo2": 0, "hr": 0}
+latest = {"spo2": 0, "hr": 0, "status": 0}
 status = {"text": "Looking for the ESP32...", "mode": None, "port": None, "last_raw": ""}
 rec = {"file": None, "path": None, "rows": 0}
 USB_SERIAL_HINTS = ("cp210", "silicon labs", "ch340", "ch910", "wch", "usb-serial", "usb serial", "uart", "ftdi")
@@ -53,6 +60,17 @@ def parse_live(line):
         fields = dict(part.split(":") for part in line.split(","))
         return int(fields["ecg"]), int(fields["ppg"]), int(fields["spo2"]), int(fields["hr"])
     except (ValueError, KeyError):
+        return None
+
+
+def parse_v11(line):
+    """'1234,2051,98123,104550,98,72,0' -> 7 ints, or None (firmware v1.1+)."""
+    parts = line.split(",")
+    if len(parts) != 7:
+        return None
+    try:
+        return tuple(int(x) for x in parts)
+    except ValueError:
         return None
 
 
@@ -78,6 +96,20 @@ def find_port():
 
 
 def handle_line(raw):
+    if raw.startswith("#"):
+        return
+    row7 = parse_v11(raw)
+    if row7:
+        ms, e, red, ir, s, h, st = row7
+        with lock:
+            status["mode"] = "v11"
+            ecg.append(e)
+            ppg.append(ir)
+            latest["spo2"], latest["hr"], latest["status"] = s, h, st
+            if rec["file"]:
+                rec["file"].write(raw + "\n")
+                rec["rows"] += 1
+        return
     live = parse_live(raw)
     if live:
         e, p, s, h = live
@@ -98,7 +130,7 @@ def handle_line(raw):
                 rec["file"].write(f"{ms},{e},{red},{ir}\n")
                 rec["rows"] += 1
         return
-    if raw and raw != CSV_HEADER:
+    if raw and raw not in (CSV_HEADER, V11_HEADER):
         status["last_raw"] = raw
 
 
@@ -127,7 +159,7 @@ def start_recording():
     path = os.path.join(RECORD_DIR, name)
     with lock:
         rec["file"] = open(path, "w", newline="")
-        rec["file"].write(CSV_HEADER + "\n")
+        rec["file"].write((V11_HEADER if status["mode"] == "v11" else CSV_HEADER) + "\n")
         rec["path"], rec["rows"] = path, 0
 
 
@@ -156,6 +188,7 @@ def main():
     ax_e.set_ylabel("ECG (raw, 0 = electrode off)")
     ax_p.set_ylabel("PPG")
     ax_p.set_xlabel("seconds")
+    fig.canvas.manager.set_window_title("ECG-SpO2 Live Plotter")
     title = fig.suptitle("Waiting for data...")
     note = fig.text(0.24, 0.035, "", fontsize=9)
 
@@ -167,7 +200,7 @@ def main():
             stop_recording()
             btn.label.set_text("Record")
             note.set_text(f"Saved {rec['rows'] / RATE_HZ:.0f} s to {rec['path']}")
-        elif status["mode"] == "csv":
+        elif status["mode"] in ("csv", "v11"):
             start_recording()
             btn.label.set_text("Stop")
         else:
@@ -180,7 +213,8 @@ def main():
             e, p = list(ecg), list(ppg)
             s, h = latest["spo2"], latest["hr"]
             mode = status["mode"]
-        if mode == "csv":
+            st = latest["status"]
+        if mode in ("csv", "v11"):
             mean = sum(p) / len(p)
             p = [mean - v for v in p]        # flip raw IR so beats point up, centre on 0
             ax_p.set_ylabel("PPG (raw IR, flipped)")
@@ -191,7 +225,13 @@ def main():
         autoscale(ax_e, e)
         autoscale(ax_p, p)
 
-        if mode == "live":
+        if mode == "v11":
+            problems = [t for bit, t in STATUS_TEXT.items() if st & bit]
+            title.set_text(f"SpO2: {s or '--'} %      HR: {h or '--'} bpm      "
+                           + ("Sensors OK" if not problems else "Check: " + ", ".join(problems)))
+            if rec["file"]:
+                note.set_text(f"Recording... {rec['rows'] / RATE_HZ:.0f} s")
+        elif mode == "live":
             title.set_text(f"SpO2: {s or '--'} %      HR: {h or '--'} bpm")
         elif mode == "csv":
             title.set_text("Recording mode (ms,ECG,RED,IR): press Record to save a CSV for the triage console")

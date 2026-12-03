@@ -58,4 +58,6 @@ If your module's pins are labelled differently, match them by function: power, g
 - Keep ECG_OUT on an **ADC1** pin (GPIO32 to 39). ADC2 stops working when Wi-Fi or Bluetooth is on.
 - Keep the ECG leads short and away from the USB cable. Run from a battery or a laptop on battery when the electrodes are on a person.
 - If I²C is unreliable on a purple MAX30102 board, add 4.7 kΩ pull-ups from SDA and SCL to 3V3 (see `spo2-v1/esp32-devkit/PINOUT.md`).
+- **SDN on the red AD8232 breakout boards:** most have a tiny SMD pull-up resistor right next to the SDN pin that holds SDN high. If it's there, SDN can stay unconnected. On some of our boards it has broken off: then SDN floats and the chip can drop into standby at random (flat or glitchy ECG). Fix: a jumper from SDN to the **3V3** rail. Tying SDN to 3V3 is safe whether the resistor is there or not.
+- **The AD8232 is 3.3 V only.** The ESP32 DevKit's **5V** pin sits right next to its 3V3 pins: double-check before powering up.
 - If you change a pin, change it in both this table and the sketch.

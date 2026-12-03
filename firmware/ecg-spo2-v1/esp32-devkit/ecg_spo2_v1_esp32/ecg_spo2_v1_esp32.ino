@@ -1,38 +1,49 @@
 /*
- * ecg_spo2_v1_esp32.ino
+ * ecg_spo2_v1_esp32.ino  -  firmware v1.1
  * TMU BioDesign Team - Portable Cardiac Triage System
  *
- * Combined ECG + SpO2 bench test: both sensors on one breadboard, one ESP32.
- *   ECG:  AD8232 board (hardware/ecg-schematic-v1, Rev A), same pins as ecg-v1
- *   SpO2: MAX30102 module (I2C), same pins and settings as spo2-v1
+ * Combined ECG + SpO2 prototype: both sensors on one breadboard, one ESP32.
+ *   ECG:  AD8232 board (hardware/ecg-schematic-v1, Rev A)
+ *   SpO2: MAX30102 board (I2C), e.g. the MAXREFDES117# in the finger clip
  * Wiring: see ../PINOUT.md
  *
  * Board:   Tools > Board > esp32 > "ESP32 Dev Module"
  * Library: "SparkFun MAX3010x Pulse and Proximity Sensor Library" (Library Manager)
  *
- * Output at 115200 baud, one line per ECG sample (250 lines per second).
- * Two modes, set by CSV_OUTPUT below:
+ * ---------------------------------------------------------------------------
+ * OUTPUT (115200 baud) - one CSV line per ECG sample, 250 lines per second:
  *
- * CSV_OUTPUT = true: recording CSV for the triage console's "Upload your own CSV":
+ *   ms,ECG,RED,IR,O2SAT,BPM,STATUS
+ *   1234,2051,98123,104550,98,72,0
  *
- *   ms,ECG,RED,IR
- *   0,2051,98123,104550
+ *   ms      sample time from the ECG sample count (4 ms steps), restarts at 0 on reset
+ *   ECG     raw ECG reading (0-4095). 0 when an electrode is off.
+ *   RED,IR  latest raw MAX30102 readings (100 Hz, so values repeat 2-3 times). 0 if the clip is missing.
+ *   O2SAT   SpO2 in % from the on-board algorithm, updated every second from the last 4 s. 0 = not valid.
+ *   BPM     heart rate from the finger pulse, same timing. 0 = not valid.
+ *   STATUS  0 = all good. Otherwise add up the problems:
+ *             1 = ECG electrode off
+ *             2 = no finger on the SpO2 sensor
+ *             4 = SpO2 sensor (clip) not connected
  *
- *   ms       sample time from the ECG sample count (4 ms steps)
- *   ECG      raw ECG reading (0-4095), 0 when an electrode is off
- *   RED, IR  latest raw MAX30102 readings (100 Hz, so values repeat 2-3 times)
+ * Lines starting with "#" are messages (startup banner, clip connected/disconnected).
+ * Programs reading the stream should skip them. The header line is repeated every
+ * 10 s so a program that connects late still sees it.
  *
- * CSV_OUTPUT = false (default): live view for tools/live_plot.py or the Serial Plotter:
+ * The column names O2SAT and BPM are chosen on purpose: Leo treats columns named
+ * "SpO2"/"HR" as a table of finished vitals, but this file is a raw recording that
+ * Leo should analyse itself. Keep these names if you add columns.
  *
- *   ecg:2051,ppg:812,spo2:98,hr:72
+ * RULE FOR LATER CHANGES: don't change or remove these columns. Add new ones at the
+ * end (e.g. ECG_FILT for a filtered ECG), so the live plotter, Leo and old
+ * recordings keep working.
  *
- *   ecg   raw ECG reading (0-4095). 0 when an electrode is off.
- *   ppg   IR pulse wave with the slow (DC) level removed, flipped so beats point up,
- *         and shifted to sit below the ECG on the plotter. Flat at PPG_PLOT_OFFSET with no finger.
- *   spo2  SpO2 in %, recalculated every second from the last 4 s. 0 = no finger / not valid yet.
- *   hr    heart rate in bpm from the PPG, same timing. 0 = no finger / not valid yet.
- *
- * After placing a finger, SpO2 and HR take about 5 s to appear.
+ * ---------------------------------------------------------------------------
+ * ROBUSTNESS
+ *   - Starts and streams ECG even if the SpO2 clip is unplugged (STATUS has 4).
+ *   - Notices when the clip is unplugged or plugged back in, and reconnects by itself.
+ *   - Watchdog: if the program ever freezes for 5 s, the ESP32 restarts itself.
+ *   - If the ECG sampling task ever stops, the ESP32 restarts itself.
  *
  * Timing: the ECG is sampled at a fixed 250 Hz by its own FreeRTOS task on core 0,
  * so printing and I2C reads in loop() (core 1) can't delay ECG samples.
@@ -43,19 +54,19 @@
 #include "MAX30105.h"        // SparkFun library, works for the MAX30102
 #include "spo2_algorithm.h"  // SparkFun/Maxim SpO2 + HR algorithm, same library
 
+static const char *FW_VERSION = "1.1.0";
+
 // ---------------- Configuration ----------------
 
-static const bool CSV_OUTPUT = false;  // true = ms,ECG,RED,IR recording CSV; false = live view
+static const uint32_t SERIAL_BAUD = 115200;  // up to ~38 chars x 250 lines/s = ~9.5 kB/s, fits in 115200
 
-static const uint32_t SERIAL_BAUD = 115200;  // ~30 chars x 250 lines/s = ~7.5 kB/s, fits in 115200
-
-// ECG (AD8232) - same as ecg-v1
+// ECG (AD8232)
 static const int ECG_OUT_PIN  = 36;  // GPIO36 (VP), ADC1
 static const int LO_PLUS_PIN  = 32;  // leads-off LO+
 static const int LO_MINUS_PIN = 33;  // leads-off LO-
 static const uint32_t ECG_PERIOD_MS = 4;  // 250 Hz
 
-// SpO2 (MAX30102) - same as spo2-v1
+// SpO2 (MAX30102)
 static const int PIN_SDA = 21;
 static const int PIN_SCL = 22;
 static const byte LED_BRIGHTNESS = 60;     // 0-255. Lower if IR saturates, raise if the pulse is tiny.
@@ -65,21 +76,32 @@ static const int  SAMPLE_RATE    = 400;    // 400 Hz / 4 averaged = 100 Hz outpu
 static const int  PULSE_WIDTH    = 411;    // 18-bit
 static const int  ADC_RANGE      = 16384;
 static const uint32_t FINGER_IR_THRESHOLD = 50000;  // IR below this = no finger
+static const uint8_t  MAX3010X_PART_ID    = 0x15;   // what readPartID() returns when the sensor is there
 
-// PPG trace on the plotter
-static const float PPG_PLOT_GAIN   = 1.0f;    // raise if the pulse wave looks flat
-static const float PPG_PLOT_OFFSET = 800.0f;  // where the PPG sits on the plot
-static const float PPG_DC_ALPHA    = 0.01f;   // DC tracking speed (~1 s at 100 Hz)
+// How often to check the clip (ms)
+static const uint32_t SENSOR_CHECK_MS = 1000;   // while connected: is it still there?
+static const uint32_t SENSOR_RETRY_MS = 2000;   // while missing: try to connect again
 
 // SpO2/HR algorithm input: 25 Hz (every 4 PPG samples averaged), 4 s window, update every 1 s
 static const int ALGO_DECIMATION = 4;
 static const int ALGO_WINDOW     = 100;
 static const int ALGO_STEP       = 25;
 
+static const uint32_t HEADER_EVERY_MS = 10000;
+static const uint32_t ECG_STALL_MS    = 1000;   // no ECG sample for this long = restart
+
+// STATUS bits
+static const uint8_t ST_LEADS_OFF = 1;
+static const uint8_t ST_NO_FINGER = 2;
+static const uint8_t ST_NO_SENSOR = 4;
+
 // ---------------- Globals ----------------
 
 MAX30105 sensor;
 QueueHandle_t ecgQueue;
+
+bool sensorOk = false;
+uint32_t lastSensorCheck = 0;
 
 uint32_t irWin[ALGO_WINDOW];
 uint32_t redWin[ALGO_WINDOW];
@@ -89,16 +111,27 @@ int newSinceCalc = 0;
 uint32_t irSum = 0, redSum = 0;
 int sumCount = 0;
 
-float ppgDc = 0;
-bool ppgDcReady = false;
-int32_t ppgPlot = (int32_t)PPG_PLOT_OFFSET;
-
 int32_t spo2Out = 0;
 int32_t hrOut = 0;
+bool fingerOn = false;
 
 uint32_t lastRed = 0;
 uint32_t lastIr = 0;
 uint32_t ecgSampleCount = 0;
+uint32_t lastEcgAt = 0;
+uint32_t lastHeaderAt = 0;
+
+// ---------------- Processing hooks ----------------
+// These pass the signals straight through today. The team's filters go here later.
+// Keep the raw columns as they are and print filtered values as NEW columns at the end.
+
+uint16_t processEcg(uint16_t raw) {
+  return raw;  // TODO (team): e.g. notch 60 Hz + band-pass 0.5-40 Hz
+}
+
+void processPpg(uint32_t &red, uint32_t &ir) {
+  (void)red; (void)ir;  // TODO (team): e.g. motion/ambient-light rejection
+}
 
 // ---------------- ECG task (core 0, fixed 250 Hz) ----------------
 
@@ -110,6 +143,7 @@ void ecgTask(void *) {
     uint16_t value = 0;
     if (digitalRead(LO_PLUS_PIN) == LOW && digitalRead(LO_MINUS_PIN) == LOW) {
       value = analogRead(ECG_OUT_PIN);
+      if (value == 0) value = 1;  // keep 0 reserved for "electrode off"
     }
     xQueueSend(ecgQueue, &value, 0);
   }
@@ -122,8 +156,6 @@ void resetSpo2() {
   newSinceCalc = 0;
   irSum = redSum = 0;
   sumCount = 0;
-  ppgDcReady = false;
-  ppgPlot = (int32_t)PPG_PLOT_OFFSET;
   spo2Out = 0;
   hrOut = 0;
 }
@@ -139,18 +171,11 @@ void runAlgorithm() {
 }
 
 void handlePpgSample(uint32_t red, uint32_t ir) {
-  if (ir < FINGER_IR_THRESHOLD) {
+  fingerOn = ir >= FINGER_IR_THRESHOLD;
+  if (!fingerOn) {
     resetSpo2();
     return;
   }
-
-  // Pulse wave for the plotter
-  if (!ppgDcReady) {
-    ppgDc = (float)ir;
-    ppgDcReady = true;
-  }
-  ppgDc += PPG_DC_ALPHA * ((float)ir - ppgDc);
-  ppgPlot = (int32_t)(PPG_PLOT_OFFSET - PPG_PLOT_GAIN * ((float)ir - ppgDc));
 
   // Average down to 25 Hz for the algorithm
   irSum += ir;
@@ -179,11 +204,50 @@ void handlePpgSample(uint32_t red, uint32_t ir) {
   }
 }
 
+// ---------------- SpO2 clip: connect / reconnect ----------------
+
+void markSensorLost() {
+  sensorOk = false;
+  fingerOn = false;
+  lastRed = lastIr = 0;
+  resetSpo2();
+  Serial.println("# SpO2 sensor disconnected");
+}
+
+bool trySensor() {
+  if (!sensor.begin(Wire, I2C_SPEED_FAST)) return false;
+  sensor.setup(LED_BRIGHTNESS, SAMPLE_AVERAGE, LED_MODE,
+               SAMPLE_RATE, PULSE_WIDTH, ADC_RANGE);
+  sensor.clearFIFO();
+  resetSpo2();
+  sensorOk = true;
+  Serial.println("# SpO2 sensor connected");
+  return true;
+}
+
+void checkSensor(uint32_t now) {
+  if (sensorOk) {
+    if (now - lastSensorCheck < SENSOR_CHECK_MS) return;
+    lastSensorCheck = now;
+    if (sensor.readPartID() != MAX3010X_PART_ID) markSensorLost();
+  } else {
+    if (now - lastSensorCheck < SENSOR_RETRY_MS) return;
+    lastSensorCheck = now;
+    trySensor();
+  }
+}
+
+void printHeader() {
+  Serial.println("ms,ECG,RED,IR,O2SAT,BPM,STATUS");
+}
+
 // ---------------- Setup ----------------
 
 void setup() {
   Serial.begin(SERIAL_BAUD);
   delay(200);
+  Serial.printf("# TMU BioDesign ECG + SpO2 firmware v%s\n", FW_VERSION);
+  Serial.println("# STATUS: 0 = ok, +1 ECG electrode off, +2 no finger, +4 SpO2 clip not connected");
 
   pinMode(LO_PLUS_PIN, INPUT);
   pinMode(LO_MINUS_PIN, INPUT);
@@ -191,46 +255,68 @@ void setup() {
   analogSetPinAttenuation(ECG_OUT_PIN, ADC_11db);
 
   Wire.begin(PIN_SDA, PIN_SCL);
-  if (!sensor.begin(Wire, I2C_SPEED_FAST)) {
-    while (true) {
-      Serial.println("ERROR: MAX30102 not found. Check SDA/SCL, 3V3 and GND.");
-      delay(1000);
-    }
+  Wire.setTimeOut(20);  // ms: a missing or unplugged clip can't stall the loop for long
+  if (!trySensor()) {
+    Serial.println("# SpO2 sensor not found - ECG keeps running, retrying every 2 s");
   }
-  sensor.setup(LED_BRIGHTNESS, SAMPLE_AVERAGE, LED_MODE,
-               SAMPLE_RATE, PULSE_WIDTH, ADC_RANGE);
+  lastSensorCheck = millis();
 
-  if (CSV_OUTPUT) {
-    Serial.println("ms,ECG,RED,IR");
-  }
+  printHeader();
+  lastHeaderAt = millis();
 
   ecgQueue = xQueueCreate(128, sizeof(uint16_t));
   xTaskCreatePinnedToCore(ecgTask, "ecg", 2048, nullptr, 2, nullptr, 0);
+  lastEcgAt = millis();
+
+  enableLoopWDT();  // restart the ESP32 if loop() ever stops running for 5 s
 }
 
 // ---------------- Loop (core 1) ----------------
 
 void loop() {
-  sensor.check();
-  while (sensor.available()) {
-    uint32_t red = sensor.getFIFORed();
-    uint32_t ir  = sensor.getFIFOIR();
-    sensor.nextSample();
-    lastRed = red;
-    lastIr = ir;
-    handlePpgSample(red, ir);
+  uint32_t now = millis();
+
+  checkSensor(now);
+
+  if (sensorOk) {
+    sensor.check();
+    while (sensor.available()) {
+      uint32_t red = sensor.getFIFORed();
+      uint32_t ir  = sensor.getFIFOIR();
+      sensor.nextSample();
+      processPpg(red, ir);
+      lastRed = red;
+      lastIr = ir;
+      handlePpgSample(red, ir);
+    }
   }
 
-  uint16_t ecg;
-  while (xQueueReceive(ecgQueue, &ecg, 0) == pdTRUE) {
-    if (CSV_OUTPUT) {
-      Serial.printf("%lu,%u,%lu,%lu\n", (unsigned long)(ecgSampleCount * ECG_PERIOD_MS),
-                    ecg, (unsigned long)lastRed, (unsigned long)lastIr);
-      ecgSampleCount++;
-    } else {
-      Serial.printf("ecg:%u,ppg:%ld,spo2:%ld,hr:%ld\n",
-                    ecg, (long)ppgPlot, (long)spo2Out, (long)hrOut);
-    }
+  if (now - lastHeaderAt >= HEADER_EVERY_MS) {
+    printHeader();
+    lastHeaderAt = now;
+  }
+
+  uint16_t raw;
+  while (xQueueReceive(ecgQueue, &raw, 0) == pdTRUE) {
+    lastEcgAt = now;
+    uint16_t ecg = processEcg(raw);
+
+    uint8_t status = 0;
+    if (raw == 0) status |= ST_LEADS_OFF;
+    if (!sensorOk) status |= ST_NO_SENSOR;
+    else if (!fingerOn) status |= ST_NO_FINGER;
+
+    Serial.printf("%lu,%u,%lu,%lu,%ld,%ld,%u\n",
+                  (unsigned long)(ecgSampleCount * ECG_PERIOD_MS), ecg,
+                  (unsigned long)lastRed, (unsigned long)lastIr,
+                  (long)spo2Out, (long)hrOut, status);
+    ecgSampleCount++;
+  }
+
+  if (now - lastEcgAt > ECG_STALL_MS) {
+    Serial.println("# ECG sampling stopped - restarting");
+    Serial.flush();
+    ESP.restart();
   }
 
   delay(1);
