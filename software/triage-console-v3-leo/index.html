@@ -2468,32 +2468,51 @@ function liveDraw() {
   }
 }
 function drawTrace(cv, data, flip, color, secs, grid) {
+  // flip = pulse (PPG) trace. "Off" samples (ECG 0 = electrode off, IR below the finger
+  // threshold = no finger) are drawn as a flat grey line and left out of the scaling.
   const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
   if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  const css = getComputedStyle(document.documentElement);
+  const muted = css.getPropertyValue("--muted").trim() || "#5A6D76";
   const full = secs * LIVE.fs;
   if (grid) {                                         // 1 s grid with labels, like the plotter
-    g.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--grid-minor").trim() || "#E3EFF3";
-    g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim() || "#5A6D76";
-    g.lineWidth = 1; g.font = "11px sans-serif"; g.beginPath();
+    g.strokeStyle = css.getPropertyValue("--grid-minor").trim() || "#E3EFF3";
+    g.fillStyle = muted; g.lineWidth = 1; g.font = "11px sans-serif"; g.beginPath();
     for (let k = 0; k <= secs; k++) { const x = Math.round((k / secs) * w) + .5; g.moveTo(x, 0); g.lineTo(x, h); if (k < secs) g.fillText(`${k - secs} s`, x + 3, h - 4); }
     g.stroke();
   }
   const n = Math.min(data.length, full); if (n < 2) return;
   const seg = data.slice(data.length - n);
+  const off = flip ? (v => v < FINGER_IR_MIN) : (v => v === 0);
   let lo = Infinity, hi = -Infinity;
-  for (const v of seg) if (v !== 0) { if (v < lo) lo = v; if (v > hi) hi = v; }
-  if (!Number.isFinite(lo)) return;
-  const span = Math.max(hi - lo, flip ? 50 : 20);
+  for (const v of seg) if (!off(v)) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  const span = Number.isFinite(lo) ? Math.max(hi - lo, flip ? 50 : 20) : 1;
+  const xAt = i => ((full - n + i) / full) * w, mid = Math.round(h / 2) + .5;
+  // signal
   g.strokeStyle = color.trim() || "#0B9CAB"; g.lineWidth = 1.4; g.beginPath(); let pen = false;
   for (let i = 0; i < n; i++) {
-    const v = seg[i]; const x = ((full - n + i) / full) * w;
+    const v = seg[i];
+    if (off(v)) { pen = false; continue; }
     let y = (v - lo) / span; if (!flip) y = 1 - y;
     y = 4 + y * (h - 8);
-    if (v === 0) { pen = false; continue; }
-    if (pen) g.lineTo(x, y); else { g.moveTo(x, y); pen = true; }
+    if (pen) g.lineTo(xAt(i), y); else { g.moveTo(xAt(i), y); pen = true; }
   }
   g.stroke();
+  // flat grey line where there's no signal
+  g.strokeStyle = muted; g.globalAlpha = .55; g.lineWidth = 1.4; g.beginPath(); pen = false;
+  for (let i = 0; i < n; i++) {
+    if (!off(seg[i])) { pen = false; continue; }
+    if (pen) g.lineTo(xAt(i), mid); else { g.moveTo(xAt(i), mid); pen = true; }
+  }
+  g.stroke(); g.globalAlpha = 1;
+  if (off(seg[n - 1])) {                              // say why it's flat right now
+    const msg = flip ? (LIVE.st[LIVE.st.length - 1] & ST.NO_SENSOR ? "SpO₂ clip not connected" : "No finger on the sensor") : "ECG electrode off";
+    g.font = `${grid ? 14 : 11}px sans-serif`; g.fillStyle = muted;
+    let k = n - 1; while (k > 0 && off(seg[k - 1])) k--;          // start of the current flat stretch
+    const tw = g.measureText(msg).width, x0 = xAt(k);
+    g.fillText(msg, Math.max(4, Math.min(w - tw - 4, (x0 + w - tw) / 2)), mid - 8);
+  }
 }
 function scheduleDraw() { if (!LIVE.drawReq) LIVE.drawReq = requestAnimationFrame(liveDraw); }
 
