@@ -244,6 +244,16 @@ h1 .ver { font-size: .9rem; font-weight: 500; color: var(--muted); margin-left: 
 .v.missing .num { color: var(--muted); }
 details.formats { font-size: .88rem; margin: 0 0 .9rem; }
 .leftcol { display: grid; gap: 1rem; align-self: start; }
+.lp-head { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: space-between; align-items: flex-end; }
+.lp-head h2 { margin: 0 0 .4rem; }
+.lp-ctrl { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+.lp-ctrl .btn-main { width: auto; padding: .5rem 1rem; }
+.lp-sum { display: flex; flex-wrap: wrap; gap: 1.5rem; align-items: center; }
+.lp-sum .live-nums { min-width: 320px; margin: 0; }
+.lp-plot { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.lp-plot span { position: absolute; left: .6rem; top: .35rem; font-size: .8rem; color: var(--muted); }
+#lpEcgCv { display: block; width: 100%; height: 300px; }
+#lpPpgCv { display: block; width: 100%; height: 220px; }
 .live-top { margin: -.3rem 0 .7rem; }
 .pill { display: inline-block; font-size: .8rem; padding: .15rem .55rem; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .pill.ok { border-color: var(--green); color: var(--green); }
@@ -274,6 +284,7 @@ details.formats ul { margin: .4rem 0 0; padding-left: 1.1rem; color: var(--muted
   </div>
   <nav class="tabs" role="tablist" aria-label="Views">
     <button type="button" role="tab" id="tabTriage" aria-selected="true" aria-controls="viewTriage">Triage</button>
+    <button type="button" role="tab" id="tabLive" aria-selected="false" aria-controls="viewLive">Live plot</button>
     <button type="button" role="tab" id="tabQueue" aria-selected="false" aria-controls="viewQueue">Manual entry</button>
     <button type="button" role="tab" id="tabEcg" aria-selected="false" aria-controls="viewEcg">ECG analysis</button>
     <button type="button" role="tab" id="tabPpg" aria-selected="false" aria-controls="viewPpg">PPG analysis</button>
@@ -368,6 +379,37 @@ details.formats ul { margin: .4rem 0 0; padding-left: 1.1rem; color: var(--muted
     <ol class="queue" id="queue2"></ol>
   </section>
 </main>
+
+<div class="ecg" id="viewLive" role="tabpanel" aria-labelledby="tabLive" hidden>
+  <div class="lp-head">
+    <div>
+      <h2>Live plot</h2>
+      <p class="lead">The ECG and pulse waves from the device, live. Same connection as the Live device panel on the Triage tab, so readings keep going into the queue while you watch.</p>
+    </div>
+    <div class="lp-ctrl">
+      <span class="pill" id="lpState">Not connected</span>
+      <button type="button" class="btn-main" id="lpConnect">Connect device</button>
+      <label class="inline">Show <select id="lpWin"><option value="5" selected>5 s</option><option value="10">10 s</option><option value="20">20 s</option></select></label>
+      <label class="inline"><input type="checkbox" id="lpPause"> Pause</label>
+      <button type="button" class="btn-quiet" id="lpRec">Record to CSV</button>
+    </div>
+  </div>
+  <div class="err" id="lpErr" role="alert"></div>
+  <div class="lp-sum">
+    <div class="live-nums" aria-live="polite">
+      <div><b id="lpHr">--</b><span>HR (bpm)</span></div>
+      <div><b id="lpSpo2">--</b><span>SpO₂ (%)</span></div>
+      <div><b id="lpRhythm">--</b><span>ECG rhythm</span></div>
+    </div>
+    <div class="chips">
+      <span class="chip" id="lpChipEcg">ECG electrodes</span>
+      <span class="chip" id="lpChipClip">SpO₂ clip</span>
+      <span class="chip" id="lpChipFinger">Finger</span>
+    </div>
+  </div>
+  <div class="lp-plot"><span>ECG (raw ADC, gaps = electrode off)</span><canvas id="lpEcgCv"></canvas></div>
+  <div class="lp-plot"><span>Pulse wave (PPG, raw IR flipped so beats point up)</span><canvas id="lpPpgCv"></canvas></div>
+</div>
 
 <main id="viewQueue" role="tabpanel" aria-labelledby="tabQueue" hidden>
   <section class="intake" aria-labelledby="intakeTitle">
@@ -1297,7 +1339,7 @@ for (const cid of ["clearBtn", "clearBtn2"]) {
   });
 }
 
-const VIEWS = { triage: ["tabTriage", "viewTriage"], queue: ["tabQueue", "viewQueue"], ecg: ["tabEcg", "viewEcg"], ppg: ["tabPpg", "viewPpg"], guide: ["tabGuide", "viewGuide"] };
+const VIEWS = { triage: ["tabTriage", "viewTriage"], live: ["tabLive", "viewLive"], queue: ["tabQueue", "viewQueue"], ecg: ["tabEcg", "viewEcg"], ppg: ["tabPpg", "viewPpg"], guide: ["tabGuide", "viewGuide"] };
 function showView(name) {
   for (const [k, [tab, view]] of Object.entries(VIEWS)) {
     $(view).hidden = k !== name;
@@ -2316,7 +2358,10 @@ function liveLog(cls, title, detail) {
   const log = $("liveLog"); log.prepend(li);
   while (log.children.length > 6) log.lastChild.remove();
 }
-function liveState(text, cls) { const el = $("liveState"); el.textContent = text; el.className = "pill " + (cls || ""); }
+function liveState(text, cls) {
+  for (const id of ["liveState", "lpState"]) { const el = $(id); el.textContent = text; el.className = "pill " + (cls || ""); }
+}
+function setBtnText(kind, text) { for (const id of kind === "conn" ? ["liveConnect", "lpConnect"] : ["liveRec", "lpRec"]) $(id).textContent = text; }
 
 function livePush(e, red, ir, o2, bpm, st, raw) {
   const L = LIVE;
@@ -2385,11 +2430,15 @@ function liveAnalyse() {
   showLive(r, res && res.notes.length ? res.notes.join(" · ") : "");
   return r;
 }
-function setChip(id, ok, yes, no) { const el = $(id); el.textContent = ok ? yes : no; el.className = "chip " + (ok ? "ok" : "bad"); }
+function setChip(id, ok, yes, no) {
+  for (const el of [$(id), $("lp" + id[0].toUpperCase() + id.slice(1))]) { el.textContent = ok ? yes : no; el.className = "chip " + (ok ? "ok" : "bad"); }
+}
 function showLive(r, note) {
-  $("liveHr").textContent = r && r.hr !== null ? Math.round(r.hr) : "--";
-  $("liveSpo2").textContent = r && r.spo2 !== null ? Math.round(r.spo2) : "--";
-  $("liveRhythm").textContent = r && r.ecg ? r.ecg : "--";
+  for (const pre of ["live", "lp"]) {
+    $(pre + "Hr").textContent = r && r.hr !== null ? Math.round(r.hr) : "--";
+    $(pre + "Spo2").textContent = r && r.spo2 !== null ? Math.round(r.spo2) : "--";
+    $(pre + "Rhythm").textContent = r && r.ecg ? r.ecg : "--";
+  }
   $("liveNote").textContent = (note || "").replace(/of the file/g, "of the last 10 s").replace(/in the file/g, "in the last 10 s");
 }
 function liveTick() {
@@ -2401,20 +2450,36 @@ function liveTick() {
     save(); render();
     LIVE.lastCommit = Date.now();
   }
-  if (LIVE.rec) $("liveRec").textContent = `Stop recording (${Math.round(LIVE.rec.lines.length / LIVE.fs)} s)`;
+  if (LIVE.rec) setBtnText("rec", `Stop recording (${Math.round(LIVE.rec.lines.length / LIVE.fs)} s)`);
 }
 
 // ---- waveforms ----
 function liveDraw() {
   LIVE.drawReq = 0;
-  drawTrace($("liveEcgCv"), LIVE.ecg, false, getComputedStyle(document.documentElement).getPropertyValue("--accent"));
-  drawTrace($("livePpgCv"), LIVE.ir, true, getComputedStyle(document.documentElement).getPropertyValue("--red"));
+  const css = getComputedStyle(document.documentElement), acc = css.getPropertyValue("--accent"), red = css.getPropertyValue("--red");
+  if (!$("viewTriage").hidden) {
+    drawTrace($("liveEcgCv"), LIVE.ecg, false, acc, 5, false);
+    drawTrace($("livePpgCv"), LIVE.ir, true, red, 5, false);
+  }
+  if (!$("viewLive").hidden && !$("lpPause").checked) {
+    const w = +$("lpWin").value;
+    drawTrace($("lpEcgCv"), LIVE.ecg, false, acc, w, true);
+    drawTrace($("lpPpgCv"), LIVE.ir, true, red, w, true);
+  }
 }
-function drawTrace(cv, data, flip, color) {
+function drawTrace(cv, data, flip, color, secs, grid) {
   const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
   if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
-  const n = Math.min(data.length, 5 * LIVE.fs); if (n < 2) return;
+  const full = secs * LIVE.fs;
+  if (grid) {                                         // 1 s grid with labels, like the plotter
+    g.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--grid-minor").trim() || "#E3EFF3";
+    g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim() || "#5A6D76";
+    g.lineWidth = 1; g.font = "11px sans-serif"; g.beginPath();
+    for (let k = 0; k <= secs; k++) { const x = Math.round((k / secs) * w) + .5; g.moveTo(x, 0); g.lineTo(x, h); if (k < secs) g.fillText(`${k - secs} s`, x + 3, h - 4); }
+    g.stroke();
+  }
+  const n = Math.min(data.length, full); if (n < 2) return;
   const seg = data.slice(data.length - n);
   let lo = Infinity, hi = -Infinity;
   for (const v of seg) if (v !== 0) { if (v < lo) lo = v; if (v > hi) hi = v; }
@@ -2422,7 +2487,7 @@ function drawTrace(cv, data, flip, color) {
   const span = Math.max(hi - lo, flip ? 50 : 20);
   g.strokeStyle = color.trim() || "#0B9CAB"; g.lineWidth = 1.4; g.beginPath(); let pen = false;
   for (let i = 0; i < n; i++) {
-    const v = seg[i]; const x = (i / (5 * LIVE.fs)) * w;
+    const v = seg[i]; const x = ((full - n + i) / full) * w;
     let y = (v - lo) / span; if (!flip) y = 1 - y;
     y = 4 + y * (h - 8);
     if (v === 0) { pen = false; continue; }
@@ -2434,9 +2499,9 @@ function scheduleDraw() { if (!LIVE.drawReq) LIVE.drawReq = requestAnimationFram
 
 // ---- serial port ----
 async function liveConnect(port) {
-  $("liveErr").textContent = "";
+  $("liveErr").textContent = $("lpErr").textContent = "";
   if (!("serial" in navigator)) {
-    $("liveErr").textContent = "This window can't talk to USB devices. Open Leo with the Leo desktop app, or in Chrome or Edge.";
+    $("liveErr").textContent = $("lpErr").textContent = "This window can't talk to USB devices. Open Leo with the Leo desktop app, or in Chrome or Edge.";
     return;
   }
   try {
@@ -2445,14 +2510,14 @@ async function liveConnect(port) {
   try {
     await port.open({ baudRate: 115200, bufferSize: 1 << 16 });
   } catch (e) {
-    $("liveErr").textContent = "Couldn't open the port. Close the Arduino Serial Monitor/Plotter and the Live Plotter app, then try again.";
+    $("liveErr").textContent = $("lpErr").textContent = "Couldn't open the port. Close the Arduino Serial Monitor/Plotter and the Live Plotter app, then try again.";
     return;
   }
   try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch {}   // let the ESP32 run (not held in reset)
   Object.assign(LIVE, { port, connected: true, partial: "", lastCommit: 0, goodSince: 0, startAt: Date.now(), lastData: 0, fmt: "", fw: "" });
   for (const k of ["ecg", "red", "ir", "o2", "bpm", "st"]) LIVE[k] = [];
   liveState("Connected, waiting for data…", "warn");
-  $("liveConnect").textContent = "Disconnect";
+  setBtnText("conn", "Disconnect");
   liveLog("", "Connected to the device");
   clearInterval(LIVE.timer); let k = 0; LIVE.timer = setInterval(() => { scheduleDraw(); if (k++ % 20 === 0) liveTick(); }, 100);
   setTimeout(() => { if (LIVE.connected && !LIVE.lastData) liveLog("warn", "No data from the device yet", "Press the EN/RST button on the ESP32, or unplug and replug the USB cable."); }, 4000);
@@ -2479,18 +2544,18 @@ function liveDisconnected() {
   if (!LIVE.connected) return;
   LIVE.connected = false; clearInterval(LIVE.timer);
   if (LIVE.rec) liveStopRec();
-  liveState("Not connected", ""); $("liveConnect").textContent = "Connect device";
+  liveState("Not connected", ""); setBtnText("conn", "Connect device");
   showLive(null, ""); liveLog("warn", "Disconnected from the device");
 }
 function liveToggleRec() {
   if (LIVE.rec) return liveStopRec();
-  if (!LIVE.connected) { $("liveErr").textContent = "Connect the device first."; return; }
+  if (!LIVE.connected) { $("liveErr").textContent = $("lpErr").textContent = "Connect the device first."; return; }
   LIVE.rec = { lines: [], started: new Date() };
-  $("liveRec").textContent = "Stop recording (0 s)"; $("liveRec").classList.add("armed");
+  setBtnText("rec", "Stop recording (0 s)"); $("liveRec").classList.add("armed"); $("lpRec").classList.add("armed");
 }
 function liveStopRec() {
   const r = LIVE.rec; LIVE.rec = null;
-  $("liveRec").textContent = "Record to CSV"; $("liveRec").classList.remove("armed");
+  setBtnText("rec", "Record to CSV"); $("liveRec").classList.remove("armed"); $("lpRec").classList.remove("armed");
   if (!r || !r.lines.length) return;
   const t = r.started, pad = x => String(x).padStart(2, "0");
   const name = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}_${($("livePid").value.trim() || "live").replace(/[^\w-]+/g, "_")}.csv`;
@@ -2504,6 +2569,10 @@ function liveStopRec() {
 
 $("liveConnect").addEventListener("click", () => { if (LIVE.connected) liveDisconnect(); else { LIVE.wantAuto = true; liveConnect(); } });
 $("liveRec").addEventListener("click", liveToggleRec);
+$("lpRec").addEventListener("click", liveToggleRec);
+$("lpConnect").addEventListener("click", () => $("liveConnect").click());
+$("tabLive").addEventListener("click", () => { showView("live"); scheduleDraw(); });
+$("lpWin").addEventListener("change", scheduleDraw);
 if ("serial" in navigator) {
   navigator.serial.addEventListener("connect", e => { if (LIVE.wantAuto && !LIVE.connected) { liveLog("", "Device plugged in, reconnecting"); liveConnect(e.target); } });
   navigator.serial.addEventListener("disconnect", e => { if (e.target === LIVE.port) { liveLog("warn", "Device unplugged", "Plug it back in and Leo reconnects by itself."); liveDisconnected(); } });

@@ -23,7 +23,8 @@ The triage console that reads this device live is **Leo v3**: `software/triage-c
 3. Open the `.ino`, pick **ESP32 Dev Module** and the port, and upload. Then close the Serial Monitor/Plotter (only one program can use the port).
 4. Open one of:
    - **Leo Triage Console** (desktop app): press **Connect device**. HR, SpO₂ and rhythm update every 2 s and a reading is added to the priority queue every 30 s (or 10/60 s).
-   - **ECG-SpO2 Live Plotter** (desktop app): waves, SpO₂/HR and sensor status. Or run `python tools/live_plot.py`.
+     Its **Live plot** tab shows the full-size ECG and pulse waves.
+   - Or, without Leo: **ECG-SpO2 Live Plotter** (desktop app) or `python tools/live_plot.py`.
 5. Put on the electrodes (RA, LA, RL) and a finger in the clip. SpO₂ and heart rate show up about 5–10 seconds later.
 
 When electrodes are on a person, run the ESP32 from a battery or power bank, or from a laptop running on battery.

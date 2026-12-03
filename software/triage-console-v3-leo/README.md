@@ -22,7 +22,8 @@ Needs the ESP32 running **firmware v1.1** (`firmware/ecg-spo2-v1`). It also read
    - **HR, SpO₂ and ECG rhythm,** recalculated every 2 s from the last 10 s of signal.
    - **The last 5 s of ECG and pulse wave.**
 4. Every 30 s (or 10/60 s) the current vitals are added to the queue as a reading for the patient in **Patient ID** (default "Live patient"), so the trend rules work. Change the Patient ID to move on to the next patient.
-5. **Record to CSV** saves the raw stream (`ms,ECG,RED,IR,O2SAT,BPM,STATUS`) to your Downloads folder. Drop the file on **Import sensor data** later to re-analyse it.
+5. **Live plot tab:** the full-size view (what the separate Live Plotter app used to do). Large ECG and pulse waves with a 1 s grid, a 5/10/20 s window, Pause, plus the same numbers, status chips, Connect and Record buttons. It uses the same connection, so readings keep going into the queue while you watch.
+6. **Record to CSV** saves the raw stream (`ms,ECG,RED,IR,O2SAT,BPM,STATUS`) to your Downloads folder. Drop the file on **Import sensor data** later to re-analyse it.
 
 **How the live vitals are worked out:** the same analysis as file import, run on the last 10 s.
 - **HR and rhythm** from the ECG R-peaks; the PPG pulse rate if the electrodes are off.
@@ -56,4 +57,4 @@ Simulated device streams fed into the live panel in headless Chrome. There's no 
 |---|---|---|
 | v1 | 2026-11 | `../triage-console/`: manual entry, ECG and PPG analysis, scoring guide (Shaina) |
 | v2 "Leo" | 2026-11-28 | `../triage-console-v2-leo/`: file import as the main tab, SpO₂ from red/IR, turquoise colours |
-| v3 "Leo" | 2026-12-03 | Live device panel (Web Serial): status chips, live HR/SpO₂/rhythm, waveforms, automatic readings, Record to CSV. Desktop app. Reads firmware v1.1 files. |
+| v3 "Leo" | 2026-12-03 | Live device panel (Web Serial): status chips, live HR/SpO₂/rhythm, waveforms, automatic readings, Record to CSV. Live plot tab (replaces the separate plotter app). Desktop app. Reads firmware v1.1 files. |
