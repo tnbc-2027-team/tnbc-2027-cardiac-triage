@@ -25,6 +25,8 @@ Needs the ESP32 running **firmware v1.1** (`firmware/ecg-spo2-v1`). It also read
 5. **Live plot tab:** the full-size view (what the separate Live Plotter app used to do). Large ECG and pulse waves with a 1 s grid, a 5/10/20 s window, Pause, plus the same numbers, status chips, Connect and Record buttons. It uses the same connection, so readings keep going into the queue while you watch.
 6. **Record to CSV** saves the raw stream (`ms,ECG,RED,IR,O2SAT,BPM,STATUS`) to your Downloads folder. Drop the file on **Import sensor data** later to re-analyse it.
 
+**ECG filter:** device ECG is filtered before analysis and on screen: a 60 Hz notch for mains hum, then a 0.5–40 Hz band-pass for baseline drift and muscle noise (2nd-order Butterworth). Analysis uses the zero-phase version (forward + backward); the live plot uses the same filters sample by sample. Untick **Filter ECG** on the Live plot tab to see the raw signal. If the raw ECG keeps hitting the top or bottom of its range (hum so strong the signal clips), Leo says so. Unplug the laptop charger and keep the leads away from power cords: no filter can recover a clipped signal.
+
 **How the live vitals are worked out:** the same analysis as file import, run on the last 10 s.
 - **HR and rhythm** from the ECG R-peaks; the PPG pulse rate if the electrodes are off.
 - **SpO₂** from raw red/IR (ratio of ratios, uncalibrated).
@@ -57,4 +59,4 @@ Simulated device streams fed into the live panel in headless Chrome. There's no 
 |---|---|---|
 | v1 | 2026-11 | `../triage-console/`: manual entry, ECG and PPG analysis, scoring guide (Shaina) |
 | v2 "Leo" | 2026-11-28 | `../triage-console-v2-leo/`: file import as the main tab, SpO₂ from red/IR, turquoise colours |
-| v3 "Leo" | 2026-12-03 | Live device panel (Web Serial): status chips, live HR/SpO₂/rhythm, waveforms, automatic readings, Record to CSV. Live plot tab (replaces the separate plotter app). Desktop app. Reads firmware v1.1 files. |
+| v3 "Leo" | 2026-12-03 (filter 2026-12-04) | Live device panel (Web Serial): status chips, live HR/SpO₂/rhythm, waveforms, automatic readings, Record to CSV. Live plot tab (replaces the separate plotter app). Desktop app. Reads firmware v1.1 files. |

@@ -390,6 +390,7 @@ details.formats ul { margin: .4rem 0 0; padding-left: 1.1rem; color: var(--muted
       <span class="pill" id="lpState">Not connected</span>
       <button type="button" class="btn-main" id="lpConnect">Connect device</button>
       <label class="inline">Show <select id="lpWin"><option value="5" selected>5 s</option><option value="10">10 s</option><option value="20">20 s</option></select></label>
+      <label class="inline"><input type="checkbox" id="lpFilt" checked> Filter ECG</label>
       <label class="inline"><input type="checkbox" id="lpPause"> Pause</label>
       <button type="button" class="btn-quiet" id="lpRec">Record to CSV</button>
     </div>
@@ -407,7 +408,7 @@ details.formats ul { margin: .4rem 0 0; padding-left: 1.1rem; color: var(--muted
       <span class="chip" id="lpChipFinger">Finger</span>
     </div>
   </div>
-  <div class="lp-plot"><span>ECG (raw ADC, gaps = electrode off)</span><canvas id="lpEcgCv"></canvas></div>
+  <div class="lp-plot"><span id="lpEcgLbl">ECG, filtered (60 Hz notch + 0.5–40 Hz)</span><canvas id="lpEcgCv"></canvas></div>
   <div class="lp-plot"><span>Pulse wave (PPG, raw IR flipped so beats point up)</span><canvas id="lpPpgCv"></canvas></div>
 </div>
 
@@ -2209,6 +2210,9 @@ function importRaw(text, fname, opts) {
           const [a, b] = longestRun(x, v => v !== 0); x = x.subarray(a, b);
           notes.push(`ECG used the longest stretch with electrodes on (${(x.length / fs).toFixed(0)} s)`);
         }
+        let clipN = 0; for (const v of x) if (v >= 4090 || v <= 5) clipN++;
+        if (clipN > 0.02 * x.length && ECG.median(x) > 50) notes.push("ECG often hits the top/bottom of its range (strong mains hum): unplug the laptop charger and keep the leads away from power cords");
+        x = ECGF.clean(x, fs);                        // 60 Hz notch + 0.5–40 Hz band-pass
         const res = x.length >= 5 * fs ? ECG.detect(x, fs, { threshold: 0.5 }) : { error: "too short" };
         const rh = res.error ? null : ECG.rhythm(res.peaks, fs, res.match);
         if (rh) { ecgHr = rh.hr; reading.hr = rh.hr; reading.ecg = rh.category; src.push(`HR ${Math.round(rh.hr)} and rhythm ${rh.category} from ${res.peaks.length} ECG beats`); }
@@ -2338,13 +2342,62 @@ if (window.innerWidth < 600) { $("winLen").value = "5"; $("ppgWinLen").value = "
 setupSources();
 setupPpgSources();
 load(); render();
+/*
+ * ECG filter for live device data (and device recordings):
+ *   60 Hz notch (Q 30) to remove mains hum, then a 0.5–40 Hz band-pass
+ *   (2nd-order Butterworth high-pass + low-pass) to remove baseline drift and muscle noise.
+ * clean(): zero-phase (forward + backward) for analysis.  stream(): causal, sample by sample, for the live plot.
+ */
+const ECGF = (() => {
+  const MAINS = 60;
+  function bq(kind, f0, fs, q) {
+    const w = 2 * Math.PI * f0 / fs, c = Math.cos(w), al = Math.sin(w) / (2 * q), a0 = 1 + al;
+    const b = kind === "notch" ? [1, -2 * c, 1] : kind === "hp" ? [(1 + c) / 2, -(1 + c), (1 + c) / 2] : [(1 - c) / 2, 1 - c, (1 - c) / 2];
+    return { b: b.map(v => v / a0), a: [1, -2 * c / a0, (1 - al) / a0] };
+  }
+  function chain(fs) {
+    const out = [];
+    if (MAINS < fs / 2) out.push(bq("notch", MAINS, fs, 30));
+    out.push(bq("hp", 0.5, fs, Math.SQRT1_2));
+    if (40 < fs / 2) out.push(bq("lp", 40, fs, Math.SQRT1_2));
+    return out;
+  }
+  function run(c, x, y0) {                          // one biquad over an array, starting from a settled value
+    const y = new Float64Array(x.length); let x1 = y0, x2 = y0, y1 = y0 * (c.b[0] + c.b[1] + c.b[2]) / (1 + c.a[1] + c.a[2]), y2 = y1;
+    for (let i = 0; i < x.length; i++) { const v = c.b[0] * x[i] + c.b[1] * x1 + c.b[2] * x2 - c.a[1] * y1 - c.a[2] * y2; x2 = x1; x1 = x[i]; y2 = y1; y1 = v; y[i] = v; }
+    return y;
+  }
+  function clean(x, fs) {
+    let m = 0; for (const v of x) m += v; m /= x.length || 1;
+    let y = Float64Array.from(x, v => v - m);
+    for (const c of chain(fs)) { y = run(c, y, 0).reverse(); y = run(c, y, 0).reverse(); }
+    return y;
+  }
+  function stream(fs) {                             // returns f(v) -> filtered v; f(null) resets
+    let cs = chain(fs), st = null;
+    return v => {
+      if (v === null) { st = null; return 0; }
+      if (!st) st = cs.map(() => ({ x1: v, x2: v, y1: 0, y2: 0, first: true }));
+      let s = v;
+      cs.forEach((c, k) => {
+        const z = st[k];
+        if (z.first) { z.first = false; const g = (c.b[0] + c.b[1] + c.b[2]) / (1 + c.a[1] + c.a[2]); z.x1 = z.x2 = s; z.y1 = z.y2 = s * g; }
+        const o = c.b[0] * s + c.b[1] * z.x1 + c.b[2] * z.x2 - c.a[1] * z.y1 - c.a[2] * z.y2;
+        z.x2 = z.x1; z.x1 = s; z.y2 = z.y1; z.y1 = o; s = o;
+      });
+      return s;
+    };
+  }
+  return { clean, stream, MAINS };
+})();
+
 
 // =====================================================================
 // Live device (Web Serial): reads the ESP32 over USB and feeds the queue
 // =====================================================================
 const LIVE = {
   fs: 250, keep: 250 * 30,                       // keep the last 30 s
-  ecg: [], red: [], ir: [], o2: [], bpm: [], st: [],
+  ecg: [], ecgF: [], red: [], ir: [], o2: [], bpm: [], st: [], filt: ECGF.stream(250),
   port: null, reader: null, closed: null, partial: "",
   connected: false, wantAuto: true, fmt: "", fw: "",
   rec: null, lastCommit: 0, goodSince: 0, lastData: 0, timer: null, drawReq: 0, last: null,
@@ -2365,8 +2418,10 @@ function setBtnText(kind, text) { for (const id of kind === "conn" ? ["liveConne
 
 function livePush(e, red, ir, o2, bpm, st, raw) {
   const L = LIVE;
+  L.ecgF.push(e === 0 ? 0 : (L.filt(e) || 1e-9));
+  if (e === 0) L.filt(null);
   L.ecg.push(e); L.red.push(red); L.ir.push(ir); L.o2.push(o2); L.bpm.push(bpm); L.st.push(st);
-  if (L.ecg.length > L.keep + 500) for (const k of ["ecg", "red", "ir", "o2", "bpm", "st"]) L[k].splice(0, L[k].length - L.keep);
+  if (L.ecg.length > L.keep + 500) for (const k of ["ecg", "ecgF", "red", "ir", "o2", "bpm", "st"]) L[k].splice(0, L[k].length - L.keep);
   L.lastData = Date.now();
   if (L.rec) { L.rec.lines.push(raw); }
 }
@@ -2427,7 +2482,8 @@ function liveAnalyse() {
   if (r.spo2 === null && r.hr === null) { showLive(null, err || "No usable signal yet"); L.goodSince = 0; return null; }
   if (!L.goodSince) L.goodSince = Date.now();
   r.auto = `Live device: ${src.join(" · ")}`; r.autoBadge = "Live";
-  showLive(r, res && res.notes.length ? res.notes.join(" · ") : "");
+  const notes = res ? [...res.notes] : [];
+  showLive(r, notes.join(" · "));
   return r;
 }
 function setChip(id, ok, yes, no) {
@@ -2458,12 +2514,12 @@ function liveDraw() {
   LIVE.drawReq = 0;
   const css = getComputedStyle(document.documentElement), acc = css.getPropertyValue("--accent"), red = css.getPropertyValue("--red");
   if (!$("viewTriage").hidden) {
-    drawTrace($("liveEcgCv"), LIVE.ecg, false, acc, 5, false);
+    drawTrace($("liveEcgCv"), LIVE.ecgF, false, acc, 5, false);
     drawTrace($("livePpgCv"), LIVE.ir, true, red, 5, false);
   }
   if (!$("viewLive").hidden && !$("lpPause").checked) {
     const w = +$("lpWin").value;
-    drawTrace($("lpEcgCv"), LIVE.ecg, false, acc, w, true);
+    drawTrace($("lpEcgCv"), $("lpFilt").checked ? LIVE.ecgF : LIVE.ecg, false, acc, w, true);
     drawTrace($("lpPpgCv"), LIVE.ir, true, red, w, true);
   }
 }
@@ -2534,7 +2590,8 @@ async function liveConnect(port) {
   }
   try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch {}   // let the ESP32 run (not held in reset)
   Object.assign(LIVE, { port, connected: true, partial: "", lastCommit: 0, goodSince: 0, startAt: Date.now(), lastData: 0, fmt: "", fw: "" });
-  for (const k of ["ecg", "red", "ir", "o2", "bpm", "st"]) LIVE[k] = [];
+  for (const k of ["ecg", "ecgF", "red", "ir", "o2", "bpm", "st"]) LIVE[k] = [];
+  LIVE.filt = ECGF.stream(LIVE.fs);
   liveState("Connected, waiting for data…", "warn");
   setBtnText("conn", "Disconnect");
   liveLog("", "Connected to the device");
@@ -2592,6 +2649,7 @@ $("lpRec").addEventListener("click", liveToggleRec);
 $("lpConnect").addEventListener("click", () => $("liveConnect").click());
 $("tabLive").addEventListener("click", () => { showView("live"); scheduleDraw(); });
 $("lpWin").addEventListener("change", scheduleDraw);
+$("lpFilt").addEventListener("change", () => { $("lpEcgLbl").textContent = $("lpFilt").checked ? "ECG, filtered (60 Hz notch + 0.5–40 Hz)" : "ECG, raw (no filter)"; scheduleDraw(); });
 if ("serial" in navigator) {
   navigator.serial.addEventListener("connect", e => { if (LIVE.wantAuto && !LIVE.connected) { liveLog("", "Device plugged in, reconnecting"); liveConnect(e.target); } });
   navigator.serial.addEventListener("disconnect", e => { if (e.target === LIVE.port) { liveLog("warn", "Device unplugged", "Plug it back in and Leo reconnects by itself."); liveDisconnected(); } });
